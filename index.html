@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Quarter-Hour Beeper (09:29:30 → 15:29:30)</title>
+<style>
+  :root { --bg:#0f0b1b; --card:#1a1230; --text:#f4f2ff; --muted:#b7a9d9; --accent:#7c4dff; }
+  * { box-sizing: border-box; }
+  html,body { height:100%; margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, "Helvetica Neue", Arial, "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji"; background: radial-gradient(60% 80% at 70% 20%, #21153e 0, #120a22 60%, #0a0713 100%); color:var(--text); }
+  .wrap { min-height:100%; display:grid; place-items:center; padding:24px; }
+  .card {
+    width:min(720px, 95vw);
+    background: linear-gradient(180deg, rgba(255,255,255,.06), transparent) , var(--card);
+    border:1px solid rgba(255,255,255,.08);
+    border-radius:24px; padding:28px; box-shadow: 0 10px 40px rgba(0,0,0,.35);
+  }
+  h1 { margin:0 0 8px; font-weight:800; letter-spacing:.2px; }
+  p.lead { margin:0 0 20px; color:var(--muted) }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  .metric {
+    background: rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08);
+    padding:16px; border-radius:16px;
+  }
+  .metric label { display:block; font-size:12px; text-transform:uppercase; letter-spacing:.12em; color:var(--muted); margin-bottom:6px; }
+  .metric .value { font-size:28px; font-variant-numeric: tabular-nums; }
+  .controls { display:flex; gap:12px; margin:18px 0 6px; flex-wrap:wrap; }
+  button, .toggle {
+    appearance:none; border:none; border-radius:14px; padding:12px 16px; cursor:pointer; font-weight:700;
+    background:var(--accent); color:white; box-shadow: 0 6px 18px rgba(124,77,255,.35);
+  }
+  .ghost { background:transparent; color:var(--text); border:1px solid rgba(255,255,255,.2); box-shadow:none; }
+  .muted { color:var(--muted); font-size:12px; }
+  ul.log { list-style:none; padding:0; margin:10px 0 0; max-height:160px; overflow:auto; }
+  ul.log li { padding:8px 10px; border-bottom:1px dashed rgba(255,255,255,.08); font-variant-numeric: tabular-nums; }
+  code.cfg { background: rgba(255,255,255,.06); padding:2px 6px; border-radius:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>Quarter-Hour Beeper</h1>
+    <p class="lead">Beep at <code class="cfg">09:29:30</code>, then every 15 minutes, ending at <code class="cfg">15:29:30</code>. Click <b>Start</b> once to arm audio.</p>
+
+    <div class="grid">
+      <div class="metric">
+        <label>Current Time</label>
+        <div class="value" id="now">--:--:--</div>
+      </div>
+      <div class="metric">
+        <label>Next Beep</label>
+        <div class="value" id="next">--:--:--</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn">Start</button>
+      <button id="muteBtn" class="ghost">Mute</button>
+      <button id="testBtn" class="ghost">Test Beep</button>
+      <button id="skipBtn" class="ghost">Skip to Next</button>
+    </div>
+
+    <div class="muted">Uses your device’s local time. Keeps precise schedule even if the tab sleeps.</div>
+
+    <ul class="log" id="log"></ul>
+  </div>
+</div>
+
+<script>
+(() => {
+  // ---- Configuration ----
+  const START_HMS = [9, 29, 30];     // 09:29:30
+  const END_HMS   = [15, 29, 30];    // 15:29:30
+  const INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+
+  // ---- UI Elements ----
+  const nowEl  = document.getElementById('now');
+  const nextEl = document.getElementById('next');
+  const logEl  = document.getElementById('log');
+  const startBtn = document.getElementById('startBtn');
+  const muteBtn  = document.getElementById('muteBtn');
+  const testBtn  = document.getElementById('testBtn');
+  const skipBtn  = document.getElementById('skipBtn');
+
+  // ---- Audio ----
+  let audioCtx = null;
+  let gainNode = null;
+  let muted = false;
+
+  function initAudio() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = 0.15; // comfortable default volume
+      gainNode.connect(audioCtx.destination);
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }
+
+  function beep(durationMs = 200, freqHz = 880) {
+    if (!audioCtx || muted) return;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.value = freqHz;
+
+    // Envelope for click-free beep
+    const t0 = audioCtx.currentTime;
+    const attack = 0.005, release = 0.08;
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(1, t0 + attack);
+    g.gain.setValueAtTime(1, t0 + durationMs/1000 - release);
+    g.gain.linearRampToValueAtTime(0, t0 + durationMs/1000);
+
+    osc.connect(g).connect(gainNode);
+    osc.start(t0);
+    osc.stop(t0 + durationMs/1000);
+  }
+
+  // ---- Time helpers ----
+  function fmtTime(d) {
+    const pad = n => String(n).padStart(2,'0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  function todayAt(h, m, s) {
+    const d = new Date();
+    d.setHours(h, m, s, 0);
+    return d;
+  }
+  function addMs(d, ms) { return new Date(d.getTime() + ms); }
+
+  function nextScheduleFrom(now) {
+    // Generate today’s start/end
+    let start = todayAt(...START_HMS);
+    let end   = todayAt(...END_HMS);
+
+    if (now <= start) return start;
+    if (now > end) {
+      // schedule tomorrow’s start
+      return addMs(start, 24*60*60*1000);
+    }
+    // Inside window: pick the smallest start + k*INTERVAL >= now
+    const elapsed = now - start; // ms
+    const k = Math.ceil(elapsed / INTERVAL_MS);
+    let candidate = addMs(start, k * INTERVAL_MS);
+    if (candidate > end) {
+      // past final beep → tomorrow’s start
+      candidate = addMs(start, 24*60*60*1000);
+    }
+    return candidate;
+  }
+
+  // ---- Scheduler ----
+  let nextBeepAt = null;
+  let timerId = null;
+
+  function scheduleNext(fromNow = new Date()) {
+    nextBeepAt = nextScheduleFrom(fromNow);
+    updateNextUI();
+    armTimer();
+  }
+
+  function armTimer() {
+    if (!nextBeepAt) return;
+    if (timerId) clearTimeout(timerId);
+
+    const delay = Math.max(0, nextBeepAt - new Date());
+    // Use setTimeout to exact timestamp; if tab slept, callback runs immediately and we catch up.
+    timerId = setTimeout(onBeepTime, delay);
+  }
+
+  function onBeepTime() {
+    // Double-check we’re within a small window to avoid duplicates on resume
+    const now = new Date();
+    if (Math.abs(now - nextBeepAt) <= 2000) {
+      beep();
+      addLog(`Beep at ${fmtTime(now)}`);
+    } else {
+      addLog(`Skipped drifted beep (${fmtTime(now)} vs ${fmtTime(nextBeepAt)})`);
+    }
+    // Immediately plan the following beep
+    const windowEnd = todayAt(...END_HMS);
+    const next = addMs(nextBeepAt, INTERVAL_MS);
+    if (next <= windowEnd) {
+      nextBeepAt = next;
+    } else {
+      // Tomorrow’s first
+      nextBeepAt = addMs(todayAt(...START_HMS), 24*60*60*1000);
+    }
+    updateNextUI();
+    armTimer();
+  }
+
+  // ---- UI helpers ----
+  function addLog(text) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    logEl.prepend(li);
+    // keep last ~50 entries
+    while (logEl.children.length > 50) logEl.removeChild(logEl.lastChild);
+  }
+
+  function updateNextUI() {
+    nextEl.textContent = nextBeepAt ? fmtTime(nextBeepAt) : '--:--:--';
+  }
+
+  // Keep current time & countdown visible
+  setInterval(() => {
+    nowEl.textContent = fmtTime(new Date());
+  }, 250);
+
+  // ---- Controls ----
+  startBtn.addEventListener('click', () => {
+    initAudio();
+    scheduleNext();
+    startBtn.disabled = true;
+    startBtn.textContent = 'Armed';
+    addLog('Scheduler armed');
+  });
+
+  muteBtn.addEventListener('click', () => {
+    muted = !muted;
+    muteBtn.textContent = muted ? 'Unmute' : 'Mute';
+    addLog(muted ? 'Muted' : 'Unmuted');
+  });
+
+  testBtn.addEventListener('click', () => {
+    initAudio();
+    beep();
+    addLog('Test beep');
+  });
+
+  skipBtn.addEventListener('click', () => {
+    if (!nextBeepAt) return;
+    addLog(`Skipped scheduled ${fmtTime(nextBeepAt)}`);
+    // Pretend the beep happened; schedule the next one logically
+    const windowEnd = todayAt(...END_HMS);
+    const next = addMs(nextBeepAt, INTERVAL_MS);
+    nextBeepAt = (next <= windowEnd) ? next : addMs(todayAt(...START_HMS), 24*60*60*1000);
+    updateNextUI();
+    armTimer();
+  });
+
+  // Optional: start showing next time immediately (without arming audio)
+  nextBeepAt = nextScheduleFrom(new Date());
+  updateNextUI();
+})();
+</script>
+</body>
+</html>
